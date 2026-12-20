@@ -1,6 +1,6 @@
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class IngredientUnit(BaseModel):
@@ -234,8 +234,8 @@ class Recipe(BaseModel):
 class RecipeIngredientInput(BaseModel):
     """Structured ingredient accepted by the create/update recipe tools.
 
-    A plain string is stored as a text note. Call parse_ingredients explicitly
-    and reuse its structured quantity/unit/food objects for scalable amounts.
+    Prefer this over a plain string: name the food and unit, and the server links
+    them to Mealie's records so amounts scale and reach the shopping list.
     Lists replace the whole collection: copy originalText, referencedRecipe and
     substitutions from get_recipe unchanged; omitted fields are lost.
     """
@@ -259,18 +259,20 @@ class RecipeIngredientInput(BaseModel):
     quantity: Optional[float] = Field(
         default=None, allow_inf_nan=False, description="Numeric amount, e.g. 200."
     )
-    unit: Optional[Dict[str, Any]] = Field(
+    unit: Optional[Union[str, Dict[str, Any]]] = Field(
         default=None,
         description=(
-            "Existing Mealie unit object. Mealie requires both the id and the "
-            'name, e.g. {"id": "<uuid>", "name": "gram"}.'
+            'Unit name or abbreviation, e.g. "g", "EL", "Dose". An existing Mealie '
+            'unit object with id and name also works. Leave out for countable foods.'
         ),
     )
-    food: Optional[Dict[str, Any]] = Field(
+    food: Optional[Union[str, Dict[str, Any]]] = Field(
         default=None,
         description=(
-            "Existing Mealie food object. Mealie requires both the id and the "
-            'name, e.g. {"id": "<uuid>", "name": "rice"}.'
+            'Plain food name as on a shopping list, in the singular, e.g. "Zwiebel" '
+            'or "Salz". Put preparation and variety ("fein gehackt", "Type 405") in '
+            "note. Unknown foods are created. An existing Mealie food object with id "
+            "and name also works."
         ),
     )
     note: Optional[str] = Field(
@@ -280,6 +282,11 @@ class RecipeIngredientInput(BaseModel):
     title: Optional[str] = Field(
         default=None, description="Section heading rendered above this ingredient."
     )
+
+    @field_validator("unit", "food")
+    @classmethod
+    def _name_to_object(cls, value: Any) -> Any:
+        return {"name": value} if isinstance(value, str) else value
 
 
 class RecipeInstructionInput(BaseModel):

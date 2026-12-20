@@ -1,0 +1,7 @@
+.git
+.venv
+.env
+*.sqlite3*
+tests
+.pytest_cache
+.ruff_cache

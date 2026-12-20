@@ -334,7 +334,7 @@ async def test_update_recipe_combines_content_and_metadata(
         assert result[changed] == []
     assert result["nutrition"] == {"calories": "200"}
     assert result["settings"] == {**original["settings"], "showAssets": False}
-    assert [r["method"] for r in fetcher.requests] == ["GET", "PUT"]
+    assert [r["method"] for r in fetcher.requests if "/recipes/" in r["url"]] == ["GET", "PUT"]
 
 
 @pytest.mark.parametrize(
@@ -920,7 +920,7 @@ async def test_update_recipe_notes_with_content_preserves_other_fields(
         ingredients=["1 onion"],
         notes=[{"text": "New note"}],
     )
-    assert [r["method"] for r in fetcher.requests] == ["GET", "PUT"]
+    assert [r["method"] for r in fetcher.requests if "/recipes/" in r["url"]] == ["GET", "PUT"]
     assert result["notes"] == [{"title": "", "text": "New note"}]
     assert result["recipeInstructions"] == [{"text": "Original"}]
 

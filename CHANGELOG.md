@@ -8,6 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Breaking:** HTTP transports refuse to start on a non-loopback address without a
+  login. Set `MCP_PUBLIC_URL`, or `MCP_ALLOW_UNAUTHENTICATED=true` when something
+  else protects the port.
+- `create_recipe` and `update_recipe` link ingredients to foods and units by name.
 - **Breaking:** Consolidated `create_recipe_full` into `create_recipe` and removed
   the old tool name. Switch callers of `create_recipe_full` to `create_recipe`
   without changing their arguments. Only `name` is required; ingredients,
@@ -28,6 +32,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `MCP_PUBLIC_URL` turns on an OAuth 2.1 login with Mealie accounts for remote
+  clients such as Claude, ChatGPT, and Gemini.
+- `send_to_bring` sends ingredients of recipes or of a meal plan range to Bring!
+  through mealie-bring-api. The MCP inventory grows from 62 to 63 tools.
+- Tools carry read-only and destructive hints, and the server sends instructions.
 - Instruction steps accept `durationSeconds`, Mealie's per-step timer (added in
   Mealie 3.30). `create_recipe` and `update_recipe` forward it, and recipe reads
   include it. Previously a step timer was dropped whenever `update_recipe`

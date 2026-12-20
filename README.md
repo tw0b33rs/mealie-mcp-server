@@ -1,5 +1,9 @@
 # Mealie MCP Server
 
+> Fork of [rldiao/mealie-mcp-server](https://github.com/rldiao/mealie-mcp-server). It adds
+> a login for remote clients (Claude, ChatGPT, Gemini), links recipe ingredients to
+> Mealie foods when saving, and sends ingredients to the Bring! shopping list.
+
 [![MseeP.ai Security Assessment Badge](https://mseep.net/pr/rldiao-mealie-mcp-server-badge.png)](https://mseep.ai/app/rldiao-mealie-mcp-server)
 
 A Model Context Protocol (MCP) server that connects AI assistants to your
@@ -31,6 +35,8 @@ such as Claude Desktop.
   vocabulary.
 - **Shopping lists:** Manage lists and items, perform bulk operations, and add
   recipe ingredients with quantity scaling.
+- **Bring!:** Send the ingredients of recipes or of a meal plan range to Bring!.
+- **Remote login:** OAuth 2.1 with Mealie accounts, for use from hosted AI chats.
 - **Organization:** Manage categories, tags, foods, units, and recipe tools; find
   unused categories and tags.
 - **Meal planning:** View, create, update, and delete meal plan entries, create
@@ -101,6 +107,12 @@ your instance details. Never commit your API key.
 | `MCP_TRANSPORT` | `stdio` | `stdio`, `streamable-http`, or legacy `sse` |
 | `MCP_HOST` | `127.0.0.1` | HTTP bind address; use `0.0.0.0` in containers |
 | `MCP_PORT` | `8765` | HTTP port, from 1 to 65535 |
+| `MCP_PUBLIC_URL` | – | Public HTTPS origin, such as `https://mcp.example.com`; turns on the login |
+| `MCP_AUTH_DB` | `oauth.sqlite3` | SQLite file for registered clients and hashed tokens |
+| `MCP_ALLOWED_REDIRECT_URIS` | Claude, ChatGPT, Gemini, Antigravity | Comma-separated callback URLs; a trailing `*` matches the rest of the path |
+| `MCP_ALLOW_UNAUTHENTICATED` | `false` | Serve HTTP without a login on a non-loopback address |
+| `BRING_API_URL` | – | [mealie-bring-api](https://github.com/felixschndr/mealie-bring-api) base URL, needed by `send_to_bring` |
+| `MEALIE_BRING_LIST` | `Bring!` | Mealie shopping list used to hand items to Bring!; created when missing |
 | `LOG_LEVEL` | `INFO` | `DEBUG`, `INFO`, `WARNING`, `ERROR`, or `CRITICAL` |
 
 ## Remote Access
@@ -117,10 +129,28 @@ uv run mealie-mcp-server
 
 The server will expose its MCP endpoint at `http://<host>:<port>/mcp`.
 
-**Security:** HTTP transports have no built-in authentication. Anyone who can
-reach the endpoint can use the configured Mealie credentials through its tools.
-Keep it on a trusted interface; for remote access, use a reverse proxy that
-enforces authentication and HTTPS.
+### Login for Remote Clients
+
+Set `MCP_PUBLIC_URL` to the HTTPS origin under which a reverse proxy serves this
+server, then add `<MCP_PUBLIC_URL>/mcp` as a custom connector in the AI client. The
+client registers itself and sends the user to a login page that checks the username
+and password against Mealie.
+
+- Only accounts in the same household as `MEALIE_API_KEY` may log in. All of them
+  then act through that key, so give it to a Mealie user without admin rights.
+- Passwords are passed on to Mealie and not stored. Codes and tokens are stored as
+  SHA-256 hashes in `MCP_AUTH_DB`. Access lasts one hour and renews itself for up to
+  90 days after the last use.
+- Tools that read files from the server (`upload_recipe_image_file`,
+  `upload_recipe_asset_file`, `import_recipe_with_ai`) are not available.
+- The server needs its own origin, because OAuth metadata lives at the domain root.
+  Rate-limit `/login`, `/register`, and `/authorize` in the reverse proxy.
+- To end every login, stop the server and delete the `MCP_AUTH_DB` file.
+
+**Security:** Without `MCP_PUBLIC_URL`, HTTP transports have no authentication. Anyone
+who can reach the endpoint can use the configured Mealie credentials through its tools.
+The server therefore refuses to start on a non-loopback address unless
+`MCP_ALLOW_UNAUTHENTICATED=true`; set that only when something else protects the port.
 
 ## Docker
 
@@ -142,6 +172,7 @@ docker run -d \
   -e MCP_TRANSPORT=streamable-http \
   -e MCP_HOST=0.0.0.0 \
   -e MCP_PORT=8765 \
+  -e MCP_ALLOW_UNAUTHENTICATED=true \
   -p 127.0.0.1:8765:8765 \
   mealie-mcp-server
 ```
@@ -168,6 +199,10 @@ services:
       MCP_TRANSPORT: streamable-http
       MCP_HOST: "0.0.0.0"
       MCP_PORT: "8765"
+      MCP_PUBLIC_URL: https://mcp.example.com
+      MCP_AUTH_DB: /data/oauth.sqlite3
+    volumes:
+      - mealie_mcp_data:/data
     expose:
       - "8765"
     networks:
@@ -228,6 +263,11 @@ See [Usage Examples](USAGE_EXAMPLES.md) for detailed workflows and troubleshooti
 - `delete_shopping_list_item` - Delete single item
 - `delete_shopping_list_items_bulk` - Delete multiple items
 
+### Bring! Tools (1 operation)
+
+- `send_to_bring` - Send ingredients of recipes or of a meal plan range to Bring!,
+  scaled to servings and without foods marked as on hand
+
 ### Category Tools (6 operations)
 
 - `get_categories` - List/search categories
@@ -283,10 +323,10 @@ See [Usage Examples](USAGE_EXAMPLES.md) for detailed workflows and troubleshooti
 - `delete_mealplan` - Delete an entry
 - `get_todays_mealplan` - Get today's meals
 
-**Total: 62 tools**
+**Total: 63 tools**
 
 With `MEALIE_ENABLE_AI_IMPORT=true`, `import_recipe_with_ai` adds one optional
-recipe operation: **63 total tools, including 14 recipe tools**. It is absent
+recipe operation: **64 total tools, including 14 recipe tools**. It is absent
 from discovery and cannot be called when disabled.
 
 ### Migrating consolidated tools (breaking change)
@@ -405,6 +445,8 @@ uv run pytest -q
 | [`src/mealie/`](src/mealie/) | HTTP client and API mixins |
 | [`src/tools/`](src/tools/) | FastMCP tool definitions and registration |
 | [`src/models/`](src/models/) | Pydantic request and response models |
+| [`src/oauth/`](src/oauth/) | Login for remote clients |
+| [`src/ingredient_linking.py`](src/ingredient_linking.py) | Links ingredients to foods and units by name |
 | [`src/server.py`](src/server.py) | Configuration, lifecycle, and entry point |
 | [`src/prompts.py`](src/prompts.py) | MCP prompts |
 | [`tests/`](tests/) | Offline tests and fixtures |
@@ -455,6 +497,21 @@ add_recipe_note(slug="...", title="Storage", text="Keeps 4 days refrigerated.")
 ```
 
 Mealie requires a note title but accepts an empty one; `title` defaults to `""`.
+
+### Ingredients Are Linked to Foods
+
+`create_recipe` and `update_recipe` accept `food` and `unit` as plain names and link
+them to Mealie's records, creating missing ones. Only linked ingredients can be merged
+on the shopping list or skipped as on hand. Plain text such as `"500 g Mehl (Type 405)"`
+is linked when it clearly names a known food; other lines are saved unchanged and
+reported in `unlinkedIngredients`.
+
+### Sending Ingredients to Bring!
+
+`send_to_bring` needs a running
+[mealie-bring-api](https://github.com/felixschndr/mealie-bring-api). Items pass through
+the Mealie list named by `MEALIE_BRING_LIST`, and the tool succeeds only after that list
+has been emptied into Bring!.
 
 ### Parsing Ingredients in Bulk
 

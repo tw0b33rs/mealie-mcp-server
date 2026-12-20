@@ -172,6 +172,29 @@ class ShoppingListMixin:
             json=payload,
         )
 
+    def add_recipes_to_shopping_list(
+        self, list_id: str, recipes: List[Dict[str, Any]]
+    ) -> Dict[str, Any]:
+        """Add several recipes' ingredients to a shopping list in one request.
+
+        Mealie merges equal ingredients and skips foods marked as on hand.
+
+        Args:
+            list_id: The UUID of the shopping list
+            recipes: Objects with recipeId and recipeIncrementQuantity (the scale)
+
+        Returns:
+            JSON response containing the updated shopping list
+        """
+        list_id = path_segment(list_id)
+        if not recipes:
+            raise ValueError("At least one recipe must be provided")
+
+        logger.info({"message": "Adding recipes to shopping list"})
+        return self._handle_request(
+            "POST", f"/api/households/shopping/lists/{list_id}/recipe", json=recipes
+        )
+
     def remove_recipe_from_shopping_list(
         self,
         list_id: str,

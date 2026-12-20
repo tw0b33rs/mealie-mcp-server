@@ -10,6 +10,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 from pydantic import AnyHttpUrl, TypeAdapter
 
+from ingredient_linking import IngredientLinker
 from mealie import MealieFetcher
 from models.recipe import (
     OrganizerRef,
@@ -192,6 +193,28 @@ def _compose_recipe(
             **changes["settings"],
         }
     return recipe
+
+
+def _link_ingredients(mealie: MealieFetcher, changes: Dict[str, Any]) -> List[str]:
+    """Link changed ingredients to foods and units; returns lines left as text."""
+    if not changes.get("recipeIngredient"):
+        return []
+    return IngredientLinker(mealie).link(changes["recipeIngredient"])
+
+
+def _with_unlinked(recipe: Dict[str, Any], unlinked: List[str]) -> Dict[str, Any]:
+    """Tell the caller which ingredients still need a food name."""
+    if not unlinked:
+        return recipe
+    return {
+        **recipe,
+        "unlinkedIngredients": unlinked,
+        "unlinkedIngredientsHint": (
+            "These ingredients are plain text: they do not scale and are never skipped "
+            "as on hand. Resend all ingredients with update_recipe, using quantity, "
+            "unit and food for each."
+        ),
+    }
 
 
 @contextmanager
@@ -391,10 +414,13 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
         Ingredients and instructions each accept either a plain string or a
         structured object:
 
-        - An ingredient string (e.g. "200 g basmati rice") is stored as a text
-          note. Use parse_ingredients explicitly for quantity/unit/food.
-        - An ingredient object can set quantity, note, title, an existing
-          Mealie unit/food (by id and name), and a referenceId for step links.
+        - Prefer ingredient objects with quantity, unit, food and note, e.g.
+          {"quantity": 500, "unit": "g", "food": "Mehl", "note": "Type 405"}.
+          Units and foods are given by name and linked to Mealie's records;
+          unknown ones are created. title and referenceId are optional.
+        - An ingredient string (e.g. "500 g Mehl") is linked only if it ends in
+          a food Mealie knows, and is stored as plain text otherwise. The result
+          then lists it in unlinkedIngredients.
         - An instruction string is the step text; an instruction object can
           also carry a summary (heading shown in place of "Step N"), a title
           (section banner above the step), ingredientReferences for
@@ -449,7 +475,11 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
                 settings=settings,
                 notes=notes,
             )
-            return _create_populated_recipe(mealie, name, changes, image_url)
+            _require_text(name, "Recipe name")
+            unlinked = _link_ingredients(mealie, changes)
+            return _with_unlinked(
+                _create_populated_recipe(mealie, name, changes, image_url), unlinked
+            )
 
     @mcp.tool()
     def update_recipe(
@@ -535,9 +565,11 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
             if not recipe_data:
                 raise ValueError("At least one field must be provided to update")
             if ingredients is not None or instructions is not None:
+                unlinked = _link_ingredients(mealie, recipe_data)
                 current = mealie.get_recipe(slug)
-                return mealie.update_recipe(
-                    slug, _compose_recipe(current, recipe_data)
+                return _with_unlinked(
+                    mealie.update_recipe(slug, _compose_recipe(current, recipe_data)),
+                    unlinked,
                 )
             if settings is not None:
                 # Mealie drops some toggles omitted from a settings PATCH, so

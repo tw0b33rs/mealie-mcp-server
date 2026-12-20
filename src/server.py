@@ -4,16 +4,49 @@ from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 from mcp.server.fastmcp import FastMCP
 
 from mealie import MealieFetcher
+from oauth import (
+    DEFAULT_REDIRECT_URIS,
+    MealieLogin,
+    MealieOAuthProvider,
+    OAuthStore,
+    auth_settings,
+    oauth_routes,
+)
 from prompts import register_prompts
 from tools import register_ai_import_tools, register_all_tools
 
 logger = logging.getLogger("mealie-mcp")
+# These read any path on the server, which is not the machine of a remote user.
+_LOCAL_FILE_TOOLS = ("upload_recipe_image_file", "upload_recipe_asset_file")
 Transport = Literal["stdio", "sse", "streamable-http"]
+
+INSTRUCTIONS = """\
+Mealie holds this household's recipes, its weekly meal plan and the foods it always has
+at home.
+
+- Write recipes in the user's language, with metric units.
+- When saving a recipe, pass each ingredient as an object with quantity, unit, food and
+  note, set servings as a number, and estimate nutrition per serving.
+- Bring! is the shopping list. To shop for recipes or the meal plan use send_to_bring,
+  not Mealie's own shopping lists.
+"""
+
+
+def _env_flag(name: str) -> bool:
+    value = os.getenv(name, "false").strip().lower()
+    if value not in ("true", "false"):
+        raise ValueError(f"{name} must be true or false")
+    return value == "true"
+
+
+def _is_loopback(host: str) -> bool:
+    return host in ("localhost", "::1") or host.startswith("127.")
 
 
 @dataclass(frozen=True)
@@ -25,13 +58,14 @@ class ServerConfig:
     port: int = 8765
     log_level: str = "INFO"
     enable_ai_import: bool = False
+    public_url: str | None = None
+    auth_db: str = "oauth.sqlite3"
+    allowed_redirect_uris: tuple[str, ...] = DEFAULT_REDIRECT_URIS
 
     @classmethod
     def from_environment(cls) -> "ServerConfig":
         load_dotenv()
-        ai_import = os.getenv("MEALIE_ENABLE_AI_IMPORT", "false").strip().lower()
-        if ai_import not in ("true", "false"):
-            raise ValueError("MEALIE_ENABLE_AI_IMPORT must be true or false")
+        ai_import = _env_flag("MEALIE_ENABLE_AI_IMPORT")
         base_url = os.getenv("MEALIE_BASE_URL")
         api_key = os.getenv("MEALIE_API_KEY")
         if not base_url or not api_key:
@@ -53,14 +87,42 @@ class ServerConfig:
         log_level = logging.getLevelName(level)
         if log_level not in ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"):
             log_level = "INFO"
+        host = os.getenv("MCP_HOST", "127.0.0.1")
+        public_url = os.getenv("MCP_PUBLIC_URL", "").strip().rstrip("/") or None
+        if public_url:
+            if transport != "streamable-http":
+                raise ValueError("MCP_PUBLIC_URL requires MCP_TRANSPORT=streamable-http")
+            parts = urlsplit(public_url)
+            if parts.scheme != "https" and not _is_loopback(parts.hostname or ""):
+                raise ValueError("MCP_PUBLIC_URL must use https")
+            if not parts.hostname or parts.path or parts.query or parts.fragment:
+                raise ValueError("MCP_PUBLIC_URL must be an origin without a path")
+            if ai_import:
+                raise ValueError(
+                    "MEALIE_ENABLE_AI_IMPORT reads local files and cannot be used with MCP_PUBLIC_URL"
+                )
+        elif (
+            transport != "stdio"
+            and not _is_loopback(host)
+            and not _env_flag("MCP_ALLOW_UNAUTHENTICATED")
+        ):
+            raise ValueError(
+                "Refusing to serve without a login on a reachable address. Set MCP_PUBLIC_URL, "
+                "or MCP_ALLOW_UNAUTHENTICATED=true if something else protects this port."
+            )
+        redirects = os.getenv("MCP_ALLOWED_REDIRECT_URIS", "").split(",")
         return cls(
             base_url=base_url,
             api_key=api_key,
             transport=transport,
-            host=os.getenv("MCP_HOST", "127.0.0.1"),
+            host=host,
             port=port,
             log_level=log_level,
-            enable_ai_import=ai_import == "true",
+            enable_ai_import=ai_import,
+            public_url=public_url,
+            auth_db=os.getenv("MCP_AUTH_DB", "oauth.sqlite3"),
+            allowed_redirect_uris=tuple(uri.strip() for uri in redirects if uri.strip())
+            or DEFAULT_REDIRECT_URIS,
         )
 
 
@@ -114,6 +176,11 @@ class _MealieServer(FastMCP):
     def __init__(self, config: ServerConfig | None):
         self.client_provider = _ClientProvider(config)
         self._ai_import_registered = False
+        self._oauth: MealieOAuthProvider | None = None
+        if config and config.public_url:
+            self._oauth = MealieOAuthProvider(
+                OAuthStore(config.auth_db), config.public_url, config.allowed_redirect_uris
+            )
 
         @asynccontextmanager
         async def lifespan(_: FastMCP) -> AsyncIterator[dict[str, MealieFetcher]]:
@@ -123,6 +190,9 @@ class _MealieServer(FastMCP):
 
         super().__init__(
             "mealie",
+            instructions=INSTRUCTIONS,
+            auth_server_provider=self._oauth,
+            auth=auth_settings(self._oauth) if self._oauth else None,
             host=config.host if config else "127.0.0.1",
             port=config.port if config else 8765,
             log_level=config.log_level if config else "INFO",
@@ -165,7 +235,14 @@ class _MealieServer(FastMCP):
         return app
 
     def streamable_http_app(self):
-        return self._application_lifespan(super().streamable_http_app())
+        app = super().streamable_http_app()
+        if self._oauth:
+            config = self.client_provider.configuration()
+            # Ahead of the SDK's routes for the same paths.
+            app.router.routes[:0] = oauth_routes(
+                self._oauth, MealieLogin(config.base_url, config.api_key)
+            )
+        return self._application_lifespan(app)
 
     def sse_app(self, mount_path: str | None = None):
         return self._application_lifespan(super().sse_app(mount_path))
@@ -176,6 +253,9 @@ def create_server(config: ServerConfig | None = None) -> FastMCP:
     server = _MealieServer(config)
     register_prompts(server)
     register_all_tools(server, server.client_provider)
+    if config is not None and config.public_url:
+        for name in _LOCAL_FILE_TOOLS:
+            server.remove_tool(name)
     if config is not None:
         server._configure_optional_tools()
     return server

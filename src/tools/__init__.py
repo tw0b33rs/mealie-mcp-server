@@ -1,4 +1,7 @@
+from mcp.types import ToolAnnotations
+
 from .ai_import_tools import register_ai_import_tools
+from .bring_tools import register_bring_tools
 from .categories_tools import register_categories_tools
 from .foods_tools import register_foods_tools
 from .mealplan_tools import register_mealplan_tools
@@ -21,13 +24,27 @@ def register_all_tools(mcp, mealie, *, enable_ai_import: bool = False):
     register_shopping_list_tools(mcp, mealie)
     register_mealplan_tools(mcp, mealie)
     register_parser_tools(mcp, mealie)
+    register_bring_tools(mcp, mealie)
     if enable_ai_import:
         register_ai_import_tools(mcp, mealie)
+    _annotate_tools(mcp)
+
+
+def _annotate_tools(mcp) -> None:
+    """Mark read-only tools, so clients need not ask for confirmation on each read."""
+    for tool in mcp._tool_manager.list_tools():
+        read_only = tool.name.startswith("get_") or tool.name == "parse_ingredients"
+        tool.annotations = tool.annotations or ToolAnnotations(
+            readOnlyHint=read_only,
+            destructiveHint=tool.name.startswith(("delete_", "remove_", "update_", "set_")),
+            openWorldHint=tool.name.endswith("_from_url") or tool.name == "send_to_bring",
+        )
 
 
 __all__ = [
     "register_ai_import_tools",
     "register_all_tools",
+    "register_bring_tools",
     "register_recipe_tools",
     "register_categories_tools",
     "register_tags_tools",
