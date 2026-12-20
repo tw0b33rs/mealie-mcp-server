@@ -12,6 +12,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   login. Set `MCP_PUBLIC_URL`, or `MCP_ALLOW_UNAUTHENTICATED=true` when something
   else protects the port.
 - `create_recipe` and `update_recipe` link ingredients to foods and units by name.
+- `create_recipe` and `update_recipe` accept existing tags by name and take
+  `categories` the same way. Unknown names are rejected with the list of existing ones.
 - **Breaking:** Consolidated `create_recipe_full` into `create_recipe` and removed
   the old tool name. Switch callers of `create_recipe_full` to `create_recipe`
   without changing their arguments. Only `name` is required; ingredients,

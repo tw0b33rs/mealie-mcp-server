@@ -34,6 +34,8 @@ at home.
 - When saving a recipe, pass each ingredient as an object with quantity, unit, food and
   note, set servings as a number, and estimate nutrition per serving. Use the plain name
   of the food ("Zwiebel") and put variety and preparation in the note.
+- Give every recipe the tags that fit and one category, by name, chosen from get_tags and
+  get_categories. A vegan recipe is also vegetarian. Create new ones only when asked to.
 - Bring! is the shopping list. To shop for recipes or the meal plan use send_to_bring,
   not Mealie's own shopping lists.
 """

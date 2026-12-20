@@ -233,6 +233,8 @@ See [Usage Examples](USAGE_EXAMPLES.md) for detailed workflows and troubleshooti
 - `get_recipe` - Get complete recipe details, or a summary with `concise=true`
 - `create_recipe` - Create a recipe; only the name is required, with optional
   ingredients, instructions, metadata, nutrition, display settings, and notes
+  - `tags` and `categories` take the names of existing entries, here and in
+    `update_recipe`. An unknown name is rejected with the list of existing ones.
 - `import_recipe_from_url` - Import a recipe from a web page
 - `update_recipe` - Update content or metadata, including nutrition, display
   settings, and notes; omitted fields are preserved, and empty lists clear content

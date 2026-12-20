@@ -4,7 +4,7 @@ import re
 import uuid
 from contextlib import contextmanager
 from copy import deepcopy
-from typing import Any, Dict, List, Optional, Union
+from typing import Any, Callable, Dict, List, Optional, Union
 
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
@@ -75,6 +75,31 @@ def _organizer_payload(org: OrganizerRef) -> Dict[str, Any]:
     return {"id": org.id, "name": org.name, "slug": org.slug or _slugify(org.name)}
 
 
+def _resolve_organizers(
+    values: Optional[List[Union[str, OrganizerRef]]],
+    fetch: Callable[..., Dict[str, Any]],
+    kind: str,
+) -> Optional[List[OrganizerRef]]:
+    """Replace tag or category names with the matching Mealie records.
+
+    Unknown names are an error rather than a new record, so that callers cannot
+    litter the household's list; the message names what exists.
+    """
+    if not any(isinstance(value, str) for value in values or []):
+        return values
+    known = {record["name"].casefold(): record for record in fetch(per_page=-1)["items"]}
+    unknown = [v for v in values if isinstance(v, str) and v.strip().casefold() not in known]
+    if unknown:
+        existing = ", ".join(sorted(record["name"] for record in known.values())) or "none"
+        raise ValueError(f"Unknown {kind}: {', '.join(unknown)}. Existing {kind}: {existing}")
+    return [
+        OrganizerRef(**{key: known[v.strip().casefold()][key] for key in ("id", "name", "slug")})
+        if isinstance(v, str)
+        else v
+        for v in values
+    ]
+
+
 def _coerce_reference_id(value: Optional[str]) -> Optional[str]:
     """Return a UUID v4 string for an ingredient referenceId.
 
@@ -125,6 +150,7 @@ def _recipe_changes(
     ingredients: Optional[List[Union[str, RecipeIngredientInput]]] = None,
     instructions: Optional[List[Union[str, RecipeInstructionInput]]] = None,
     tags: Optional[List[OrganizerRef]] = None,
+    categories: Optional[List[OrganizerRef]] = None,
     tools: Optional[List[OrganizerRef]] = None,
     nutrition: Optional[RecipeNutrition] = None,
     settings: Optional[RecipeSettingsInput] = None,
@@ -169,6 +195,8 @@ def _recipe_changes(
         ]
     if tags is not None:
         changes["tags"] = [_organizer_payload(t) for t in tags]
+    if categories is not None:
+        changes["recipeCategory"] = [_organizer_payload(c) for c in categories]
     if tools is not None:
         changes["tools"] = [_organizer_payload(t) for t in tools]
     if nutrition is not None:
@@ -397,7 +425,8 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
         image_url: Optional[str] = None,
         ingredients: Optional[List[Union[str, RecipeIngredientInput]]] = None,
         instructions: Optional[List[Union[str, RecipeInstructionInput]]] = None,
-        tags: Optional[List[OrganizerRef]] = None,
+        tags: Optional[List[Union[str, OrganizerRef]]] = None,
+        categories: Optional[List[Union[str, OrganizerRef]]] = None,
         tools: Optional[List[OrganizerRef]] = None,
         nutrition: Optional[RecipeNutrition] = None,
         settings: Optional[RecipeSettingsInput] = None,
@@ -440,7 +469,8 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
             image_url: URL of an image to scrape and set as the recipe image.
             ingredients: Ingredient strings and/or structured ingredient objects.
             instructions: Instruction strings and/or structured instruction objects.
-            tags: Existing Mealie tags (id+name) to assign; look up with get_tags.
+            tags: Names of existing tags, e.g. ["Vegetarisch"]; see get_tags.
+            categories: Names of existing categories; see get_categories.
             tools: Existing Mealie tools (id+name) to assign; look up with get_tools.
             nutrition: Per-serving nutrition values (calories in kcal, sodium and
                 cholesterol in mg, the rest in grams). Omitted keys stay empty.
@@ -469,7 +499,10 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
                 servings=servings,
                 ingredients=ingredients,
                 instructions=instructions,
-                tags=tags,
+                tags=_resolve_organizers(tags, mealie.get_tags, "tags"),
+                categories=_resolve_organizers(
+                    categories, mealie.get_categories, "categories"
+                ),
                 tools=tools,
                 nutrition=nutrition,
                 settings=settings,
@@ -493,7 +526,8 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
         cook_time: Optional[str] = None,
         perform_time: Optional[str] = None,
         org_url: Optional[str] = None,
-        tags: Optional[List[OrganizerRef]] = None,
+        tags: Optional[List[Union[str, OrganizerRef]]] = None,
+        categories: Optional[List[Union[str, OrganizerRef]]] = None,
         tools: Optional[List[OrganizerRef]] = None,
         nutrition: Optional[RecipeNutrition] = None,
         settings: Optional[RecipeSettingsInput] = None,
@@ -520,7 +554,9 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
             cook_time: Cooking time, same format as total_time.
             perform_time: Hands-on/active time, same format as total_time.
             org_url: Source URL for the recipe (shown as a link in the Mealie UI).
-            tags: Existing Mealie tags (id+name) to set; look up with get_tags.
+            tags: Names of existing tags; see get_tags. Replaces the recipe's tags.
+            categories: Names of existing categories; see get_categories. Replaces
+                the recipe's categories.
             tools: Existing Mealie tools (id+name) to set; look up with get_tools.
             nutrition: Per-serving nutrition values (calories in kcal, sodium and
                 cholesterol in mg, the rest in grams). Mealie replaces the whole
@@ -554,7 +590,10 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
                 cook_time=cook_time,
                 perform_time=perform_time,
                 org_url=org_url,
-                tags=tags,
+                tags=_resolve_organizers(tags, mealie.get_tags, "tags"),
+                categories=_resolve_organizers(
+                    categories, mealie.get_categories, "categories"
+                ),
                 tools=tools,
                 nutrition=nutrition,
                 settings=settings,

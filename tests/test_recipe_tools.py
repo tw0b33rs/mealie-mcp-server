@@ -25,7 +25,7 @@ async def test_recipe_creation_tool_schema_is_consolidated(server):
     assert set(schema["properties"]) == {
         "name", "description", "org_url", "total_time", "prep_time", "cook_time",
         "perform_time", "recipe_yield", "servings", "image_url", "ingredients",
-        "instructions", "tags", "tools", "nutrition", "settings", "notes",
+        "instructions", "tags", "categories", "tools", "nutrition", "settings", "notes",
     }
 
 
