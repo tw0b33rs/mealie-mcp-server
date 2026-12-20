@@ -32,7 +32,8 @@ at home.
 
 - Write recipes in the user's language, with metric units.
 - When saving a recipe, pass each ingredient as an object with quantity, unit, food and
-  note, set servings as a number, and estimate nutrition per serving.
+  note, set servings as a number, and estimate nutrition per serving. Use the plain name
+  of the food ("Zwiebel") and put variety and preparation in the note.
 - Bring! is the shopping list. To shop for recipes or the meal plan use send_to_bring,
   not Mealie's own shopping lists.
 """
