@@ -120,11 +120,12 @@ class MealieOAuthProvider(
         client = _Client.model_validate_json(self.store.get_client(client_id))
         return client.client_name or "", urlsplit(params["redirect_uri"]).hostname or ""
 
-    def complete_login(self, login_id: str, username: str) -> str | None:
+    def complete_login(self, login_id: str, username: str, mealie_token: str) -> str | None:
         """Turn a successful login into a single-use code; returns the callback URL."""
         login = self.store.get_login(login_id)
         if login is None or not self.store.take_login(login_id):
             return None
+        self.store.save_mealie_token(username, mealie_token)
         client_id, data = login
         params = AuthorizationParams.model_validate(data)
         code = secrets.token_urlsafe(32)
@@ -174,6 +175,8 @@ class MealieOAuthProvider(
         if row["rotated_at"] and row["rotated_at"] + ROTATION_GRACE_SECONDS < time.time():
             self.store.revoke_grant(row["grant_id"])
             return None
+        if not self.store.has_mealie_token(row["subject"]):
+            return None
         return RefreshToken(
             token=refresh_token,
             client_id=row["client_id"],
@@ -194,7 +197,9 @@ class MealieOAuthProvider(
 
     async def load_access_token(self, token: str) -> AccessToken | None:
         row = self.store.get_token(token, "access")
-        if row is None:
+        # Logins from before users had tokens of their own must log in again, rather
+        # than act as the server's own Mealie account.
+        if row is None or not self.store.has_mealie_token(row["subject"]):
             return None
         return AccessToken(
             token=token,
@@ -210,6 +215,14 @@ class MealieOAuthProvider(
         row = self.store.get_token(token.token, kind)
         if row is not None:
             self.store.revoke_grant(row["grant_id"])
+
+    # The Mealie side of a login
+
+    def mealie_token(self, subject: str) -> str | None:
+        return self.store.get_mealie_token(subject)
+
+    def forget_user(self, subject: str) -> None:
+        self.store.forget_user(subject)
 
     def _issue(self, grant_id: int, scopes: list[str]) -> OAuthToken:
         now = int(time.time())

@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Breaking:** Behind the login, tools act with an API token of the logged-in user
+  instead of `MEALIE_API_KEY`, so Mealie names that user as the author. Existing
+  logins must log in again once.
 - **Breaking:** HTTP transports refuse to start on a non-loopback address without a
   login. Set `MCP_PUBLIC_URL`, or `MCP_ALLOW_UNAUTHENTICATED=true` when something
   else protects the port.

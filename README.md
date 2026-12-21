@@ -136,11 +136,17 @@ server, then add `<MCP_PUBLIC_URL>/mcp` as a custom connector in the AI client. 
 client registers itself and sends the user to a login page that checks the username
 and password against Mealie.
 
-- Only accounts in the same household as `MEALIE_API_KEY` may log in. All of them
-  then act through that key, so give it to a Mealie user without admin rights.
+- Only accounts in the same household as `MEALIE_API_KEY` may log in. On login the
+  server creates a Mealie API token named "KI-Chats" for that user, or reuses the one
+  from an earlier login. The tools act with it, so Mealie shows the user as the author
+  of what they create, and the user's own permissions apply. Saving recipes creates
+  missing foods and units, which needs the "organize" permission.
+- Deleting the "KI-Chats" token in the Mealie profile ends that user's chat logins.
+  Logins from before this change have no such token and must log in once more.
 - Passwords are passed on to Mealie and not stored. Codes and tokens are stored as
-  SHA-256 hashes in `MCP_AUTH_DB`. Access lasts one hour and renews itself for up to
-  90 days after the last use.
+  SHA-256 hashes in `MCP_AUTH_DB`; the users' Mealie tokens are encrypted there with
+  a key derived from `MEALIE_API_KEY`. Access lasts one hour and renews itself for up
+  to 90 days after the last use.
 - Tools that read files from the server (`upload_recipe_image_file`,
   `upload_recipe_asset_file`, `import_recipe_with_ai`) are not available.
 - The server needs its own origin, because OAuth metadata lives at the domain root.

@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import hashlib
+import json
 import re
 import time
 from urllib.parse import parse_qs, urlsplit
@@ -30,37 +31,71 @@ INITIALIZE = {
 }
 
 
-def _mealie(request):
-    """Mealie with one household member, one locked user and one outsider."""
-    if request.url.path == "/api/app/about":
-        return httpx.Response(200, json={})
-    if request.url.path == "/api/auth/token":
-        form = parse_qs(request.content.decode())
-        username, password = form["username"][0], form.get("password", [""])[0]
-        if username == "locked":
-            return httpx.Response(423)
-        if username == "broken":
-            return httpx.Response(500)
-        if password != "right":
+class FakeMealie:
+    """Mealie with one household member, one locked user and one outsider.
+
+    Issues API tokens to users and records which credential reached the tag list.
+    """
+
+    USERS = {"service": "home", "alice": "home", "guest": "elsewhere"}
+
+    def __init__(self):
+        self.issued: list[str] = []
+        self.revoked: set[str] = set()
+        self.tag_requests: list[str] = []
+
+    def _identity(self, authorization):
+        credential = authorization.removeprefix("Bearer ")
+        if credential == "api-key":
+            return "service"
+        if credential.startswith("jwt-"):
+            return credential.removeprefix("jwt-")
+        if credential in self.issued and credential not in self.revoked:
+            return credential.split("-")[1]
+        return None
+
+    def __call__(self, request):
+        path = request.url.path
+        if path == "/api/app/about":
+            return httpx.Response(200, json={})
+        if path == "/api/auth/token":
+            form = parse_qs(request.content.decode())
+            username, password = form["username"][0], form.get("password", [""])[0]
+            if username == "locked":
+                return httpx.Response(423)
+            if username == "broken":
+                return httpx.Response(500)
+            if password != "right":
+                return httpx.Response(401)
+            return httpx.Response(
+                200, json={"access_token": f"jwt-{username}"}, headers={"Set-Cookie": "session=x"}
+            )
+        assert "cookie" not in request.headers
+        user = self._identity(request.headers.get("authorization", ""))
+        if user is None:
             return httpx.Response(401)
-        return httpx.Response(
-            200, json={"access_token": f"jwt-{username}"}, headers={"Set-Cookie": "session=x"}
-        )
-    assert request.url.path == "/api/users/self"
-    assert "cookie" not in request.headers
-    identity = {
-        "Bearer api-key": ("service", "home"),
-        "Bearer jwt-alice": ("alice", "home"),
-        "Bearer jwt-guest": ("guest", "elsewhere"),
-    }[request.headers["authorization"]]
-    return httpx.Response(
-        200, json={"username": identity[0], "householdId": identity[1], "admin": False}
-    )
+        if path == "/api/users/self":
+            return httpx.Response(
+                200,
+                json={"id": f"id-{user}", "username": user, "householdId": self.USERS[user],
+                      "admin": False},
+            )
+        if path == "/api/users/api-tokens":
+            assert request.method == "POST"
+            assert request.headers["authorization"] == f"Bearer jwt-{user}"
+            assert json.loads(request.content) == {"name": "KI-Chats"}
+            token = f"key-{user}-{len(self.issued) + 1}"
+            self.issued.append(token)
+            return httpx.Response(201, json={"name": "KI-Chats", "id": "t1", "token": token})
+        assert path == "/api/organizers/tags", path
+        self.tag_requests.append(request.headers["authorization"])
+        return httpx.Response(200, json={"page": 1, "per_page": 50, "total": 0, "items": []})
 
 
 @pytest.fixture
 async def http(monkeypatch, tmp_path):
-    transport = httpx.MockTransport(_mealie)
+    mealie = FakeMealie()
+    transport = httpx.MockTransport(mealie)
     real_client = httpx.Client
     monkeypatch.setattr(
         "mealie.client.httpx.Client", lambda **kw: real_client(transport=transport, **kw)
@@ -91,6 +126,7 @@ async def http(monkeypatch, tmp_path):
     await started.wait()
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=BASE) as client:
         client.provider = mcp._oauth
+        client.mealie = mealie
         yield client
     stop.set()
     await server
@@ -228,8 +264,53 @@ async def test_only_hashes_are_stored(http):
     client_id, tokens = await _connect(http)
     code = await _code(http, client_id)
     dump = "\n".join(http.provider.store._db.iterdump())
-    for secret in (tokens["access_token"], tokens["refresh_token"], code, "right"):
+    secrets = (tokens["access_token"], tokens["refresh_token"], code, "right", "key-alice-1")
+    for secret in secrets:
         assert secret not in dump
+
+
+LIST_TAGS = {
+    "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+    "params": {"name": "get_tags", "arguments": {}},
+}
+
+
+async def test_tools_act_as_the_logged_in_user(http):
+    _, tokens = await _connect(http)
+    result = (await _call(http, tokens["access_token"], LIST_TAGS)).json()["result"]
+    assert result["isError"] is False
+    # Mealie names the user, not the server's own account, as the author.
+    assert http.mealie.tag_requests == ["Bearer key-alice-1"]
+
+
+async def test_a_new_login_reuses_the_users_token(http):
+    await _connect(http)
+    _, tokens = await _connect(http)
+    assert http.mealie.issued == ["key-alice-1"]
+    await _call(http, tokens["access_token"], LIST_TAGS)
+    assert http.mealie.tag_requests == ["Bearer key-alice-1"]
+
+
+async def test_logins_without_a_user_token_must_log_in_again(http):
+    client_id, tokens = await _connect(http)
+    http.provider.store._db.execute("DELETE FROM mealie_tokens")
+    assert (await _call(http, tokens["access_token"])).status_code == 401
+    assert (await _refresh(http, client_id, tokens["refresh_token"])).status_code == 400
+    assert http.mealie.tag_requests == []
+
+
+async def test_a_token_deleted_in_mealie_ends_the_login(http):
+    _, tokens = await _connect(http)
+    http.mealie.revoked.add("key-alice-1")
+    result = (await _call(http, tokens["access_token"], LIST_TAGS)).json()["result"]
+    assert result["isError"] is True
+    assert "reconnect" in result["content"][0]["text"]
+    assert http.mealie.tag_requests == []
+    assert (await _call(http, tokens["access_token"])).status_code == 401
+    # Logging in again gets a fresh token.
+    _, tokens = await _connect(http)
+    await _call(http, tokens["access_token"], LIST_TAGS)
+    assert http.mealie.tag_requests == ["Bearer key-alice-2"]
 
 
 @pytest.mark.parametrize(
@@ -441,10 +522,15 @@ async def test_logins_survive_a_restart(http, tmp_path):
     _, tokens = await _connect(http)
     path = tmp_path / "oauth.sqlite3"
     assert path.stat().st_mode & 0o777 == 0o600
-    reopened = MealieOAuthProvider(OAuthStore(str(path)), BASE)
+    reopened = MealieOAuthProvider(OAuthStore(str(path), "api-key"), BASE)
     access = await reopened.load_access_token(tokens["access_token"])
     assert access.subject == "alice" and access.expires_at > time.time()
+    assert reopened.mealie_token("alice") == "key-alice-1"
     reopened.store.close()
+    # A new server key cannot open the stored Mealie tokens.
+    rekeyed = OAuthStore(str(path), "another-key")
+    assert rekeyed.get_mealie_token("alice") is None
+    rekeyed.close()
 
 
 @pytest.mark.parametrize(

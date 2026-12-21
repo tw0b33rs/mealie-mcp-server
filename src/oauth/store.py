@@ -1,15 +1,22 @@
 """SQLite persistence for OAuth clients, logins in progress, codes and tokens.
 
 Login ids, codes and tokens are stored as SHA-256 hashes only, so a copy of the
-database cannot be used to log in.
+database cannot be used to log in. The Mealie API token of each user, which the tools
+act with, is encrypted with a key derived from the server's own Mealie API key: a copy
+of the database alone does not reach Mealie either.
 """
 
+import base64
 import hashlib
 import json
 import os
 import sqlite3
 import time
 from typing import Any
+
+from cryptography.fernet import Fernet, InvalidToken
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS clients (
@@ -45,6 +52,11 @@ CREATE TABLE IF NOT EXISTS tokens (
     rotated_at INTEGER
 );
 CREATE INDEX IF NOT EXISTS tokens_grant ON tokens (grant_id);
+CREATE TABLE IF NOT EXISTS mealie_tokens (
+    subject TEXT PRIMARY KEY,
+    token TEXT NOT NULL,
+    updated_at INTEGER NOT NULL
+);
 """
 
 # Anyone may register a client, so registrations that never led to a login are
@@ -57,8 +69,18 @@ def hash_secret(value: str) -> str:
     return hashlib.sha256(value.encode()).hexdigest()
 
 
+def _cipher(secret: str) -> Fernet:
+    key = HKDF(
+        algorithm=hashes.SHA256(), length=32, salt=None, info=b"mealie-mcp user tokens"
+    ).derive(secret.encode())
+    return Fernet(base64.urlsafe_b64encode(key))
+
+
 class OAuthStore:
-    def __init__(self, path: str):
+    def __init__(self, path: str, secret: str):
+        if not secret:
+            raise ValueError("The token store needs a secret")
+        self._cipher = _cipher(secret)
         if path != ":memory:":
             # Create the file privately before SQLite opens it.
             os.close(os.open(path, os.O_CREAT | os.O_RDWR, 0o600))
@@ -193,3 +215,37 @@ class OAuthStore:
 
     def revoke_grant(self, grant_id: int) -> None:
         self._db.execute("DELETE FROM grants WHERE id = ?", (grant_id,))
+
+    # The Mealie API token each user's tools act with
+
+    def save_mealie_token(self, subject: str, token: str) -> None:
+        self._db.execute(
+            "INSERT INTO mealie_tokens VALUES (?, ?, ?) ON CONFLICT (subject) DO UPDATE"
+            " SET token = excluded.token, updated_at = excluded.updated_at",
+            (subject, self._cipher.encrypt(token.encode()).decode(), int(time.time())),
+        )
+
+    def has_mealie_token(self, subject: str) -> bool:
+        return (
+            self._db.execute(
+                "SELECT 1 FROM mealie_tokens WHERE subject = ?", (subject,)
+            ).fetchone()
+            is not None
+        )
+
+    def get_mealie_token(self, subject: str) -> str | None:
+        """The user's token, or None when there is none or it was sealed with another key."""
+        row = self._db.execute(
+            "SELECT token FROM mealie_tokens WHERE subject = ?", (subject,)
+        ).fetchone()
+        if row is None:
+            return None
+        try:
+            return self._cipher.decrypt(row["token"].encode()).decode()
+        except InvalidToken:
+            return None
+
+    def forget_user(self, subject: str) -> None:
+        """End every login of a user and drop their Mealie token, so they log in again."""
+        self._db.execute("DELETE FROM grants WHERE subject = ?", (subject,))
+        self._db.execute("DELETE FROM mealie_tokens WHERE subject = ?", (subject,))

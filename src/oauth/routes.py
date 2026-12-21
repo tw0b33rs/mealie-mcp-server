@@ -218,14 +218,14 @@ def oauth_routes(provider: MealieOAuthProvider, login: MealieLogin) -> list[Rout
         client = provider.describe_login(login_id)
         if client is None:
             return _expired()
-        result = await login.authenticate(username.strip(), password)
+        result = await login.authenticate(username.strip(), password, provider.mealie_token)
         if result.failure:
             logger.warning({"operation": "Login rejected", "reason": result.failure})
             if not provider.store.count_login_failure(login_id, MAX_LOGIN_FAILURES):
                 return _expired()
             status, message = _FAILURES[result.failure]
             return _login_page(login_id, *client, message, username, status)
-        callback = provider.complete_login(login_id, result.username)
+        callback = provider.complete_login(login_id, result.username, result.token)
         if callback is None:
             return _expired()
         logger.info({"operation": "Login completed"})

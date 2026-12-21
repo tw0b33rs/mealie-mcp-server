@@ -6,8 +6,11 @@ from dataclasses import dataclass, field
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
+import httpx
 from dotenv import load_dotenv
+from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.fastmcp import FastMCP
+from mcp.server.fastmcp.exceptions import ToolError
 
 from mealie import MealieFetcher
 from oauth import (
@@ -138,21 +141,71 @@ def _configure_logging(level: str) -> None:
     logger.setLevel(level)
 
 
+_RECONNECT = (
+    "Mealie no longer accepts this login. Ask the user to reconnect this app to the "
+    "recipe server and sign in again."
+)
+
+
 class _ClientProvider:
+    """The Mealie client the tools act with.
+
+    Behind the login, each request acts with the API token of the user who logged in,
+    so Mealie names them as the author of what the tools create. Without a login
+    (stdio, a local server) and outside requests, the server's own API key is used.
+    """
+
     def __init__(self, config: ServerConfig | None):
         self.config = config
         self._client: MealieFetcher | None = None
         self._users = 0
+        self._logins: MealieOAuthProvider | None = None
+        self._user_clients: dict[str, tuple[str, MealieFetcher]] = {}
 
     def configuration(self) -> ServerConfig:
         if self.config is None:
             self.config = ServerConfig.from_environment()
         return self.config
 
+    def use_logins(self, logins: MealieOAuthProvider) -> None:
+        self._logins = logins
+
     def __getattr__(self, name: str) -> Any:
         if self._client is None:
             raise RuntimeError("Mealie tools require an active server lifespan")
-        return getattr(self._client, name)
+        access = get_access_token() if self._logins else None
+        if access is None:
+            return getattr(self._client, name)
+        return getattr(self._for_user(access.subject), name)
+
+    def _for_user(self, subject: str | None) -> MealieFetcher:
+        token = self._logins.mealie_token(subject) if subject else None
+        cached = self._user_clients.get(subject) if subject else None
+        if cached and cached[0] == token:
+            return cached[1]
+        if cached:
+            del self._user_clients[subject]
+            cached[1].close()
+        if token is None:
+            # The token was sealed with another server key, or the login is gone.
+            if subject:
+                self._logins.forget_user(subject)
+            raise ToolError(_RECONNECT)
+        try:
+            client = MealieFetcher(self.configuration().base_url, token)
+        except httpx.HTTPStatusError as error:
+            if error.response.status_code not in (401, 403):
+                raise
+            # The user deleted the token in Mealie, or the account is gone.
+            self._logins.forget_user(subject)
+            raise ToolError(_RECONNECT) from None
+        self._user_clients[subject] = (token, client)
+        return client
+
+    def _close_user_clients(self) -> None:
+        clients, self._user_clients = self._user_clients, {}
+        for _, client in clients.values():
+            client.close()
 
     @contextmanager
     def acquire(self) -> Iterator[MealieFetcher]:
@@ -168,6 +221,7 @@ class _ClientProvider:
             if self._users == 0:
                 client, self._client = self._client, None
                 client.close()
+                self._close_user_clients()
 
     @asynccontextmanager
     async def lifespan(self) -> AsyncIterator[MealieFetcher]:
@@ -182,8 +236,11 @@ class _MealieServer(FastMCP):
         self._oauth: MealieOAuthProvider | None = None
         if config and config.public_url:
             self._oauth = MealieOAuthProvider(
-                OAuthStore(config.auth_db), config.public_url, config.allowed_redirect_uris
+                OAuthStore(config.auth_db, config.api_key),
+                config.public_url,
+                config.allowed_redirect_uris,
             )
+            self.client_provider.use_logins(self._oauth)
 
         @asynccontextmanager
         async def lifespan(_: FastMCP) -> AsyncIterator[dict[str, MealieFetcher]]:
