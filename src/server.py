@@ -12,6 +12,7 @@ from mcp.server.auth.middleware.auth_context import get_access_token
 from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 
+from image_upload import ImageUploads, PendingUpload, image_upload_routes
 from mealie import MealieFetcher
 from oauth import (
     DEFAULT_REDIRECT_URIS,
@@ -22,7 +23,7 @@ from oauth import (
     oauth_routes,
 )
 from prompts import register_prompts
-from tools import register_ai_import_tools, register_all_tools
+from tools import register_ai_import_tools, register_all_tools, register_image_upload_tools
 
 logger = logging.getLogger("mealie-mcp")
 # These read any path on the server, which is not the machine of a remote user.
@@ -39,6 +40,8 @@ at home.
   of the food ("Zwiebel") and put variety and preparation in the note.
 - Give every recipe the tags that fit and one category, by name, chosen from get_tags and
   get_categories. A vegan recipe is also vegetarian. Create new ones only when asked to.
+- Photos the user attaches to the chat do not reach these tools as arguments. To put
+  one on a recipe, use prepare_recipe_image_upload if it is available.
 - Bring! is the shopping list. To shop for recipes or the meal plan use send_to_bring,
   not Mealie's own shopping lists.
 """
@@ -234,6 +237,7 @@ class _MealieServer(FastMCP):
         self.client_provider = _ClientProvider(config)
         self._ai_import_registered = False
         self._oauth: MealieOAuthProvider | None = None
+        self.image_uploads: ImageUploads | None = None
         if config and config.public_url:
             self._oauth = MealieOAuthProvider(
                 OAuthStore(config.auth_db, config.api_key),
@@ -241,6 +245,7 @@ class _MealieServer(FastMCP):
                 config.allowed_redirect_uris,
             )
             self.client_provider.use_logins(self._oauth)
+            self.image_uploads = ImageUploads(config.public_url)
 
         @asynccontextmanager
         async def lifespan(_: FastMCP) -> AsyncIterator[dict[str, MealieFetcher]]:
@@ -302,7 +307,14 @@ class _MealieServer(FastMCP):
             app.router.routes[:0] = oauth_routes(
                 self._oauth, MealieLogin(config.base_url, config.api_key)
             )
+        if self.image_uploads:
+            app.router.routes.extend(image_upload_routes(self.image_uploads, self._save_photo))
         return self._application_lifespan(app)
+
+    def _save_photo(self, upload: PendingUpload, data: bytes, extension: str) -> Any:
+        # As the user who asked for the address, like every tool behind the login.
+        client = self.client_provider._for_user(upload.subject)
+        return client.upload_recipe_image(upload.slug, data, f"photo.{extension}")
 
     def sse_app(self, mount_path: str | None = None):
         return self._application_lifespan(super().sse_app(mount_path))
@@ -316,6 +328,7 @@ def create_server(config: ServerConfig | None = None) -> FastMCP:
     if config is not None and config.public_url:
         for name in _LOCAL_FILE_TOOLS:
             server.remove_tool(name)
+        register_image_upload_tools(server, server.client_provider, server.image_uploads)
     if config is not None:
         server._configure_optional_tools()
     return server

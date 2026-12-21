@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 import time
+from contextlib import asynccontextmanager
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -92,9 +93,9 @@ class FakeMealie:
         return httpx.Response(200, json={"page": 1, "per_page": 50, "total": 0, "items": []})
 
 
-@pytest.fixture
-async def http(monkeypatch, tmp_path):
-    mealie = FakeMealie()
+@asynccontextmanager
+async def running_server(monkeypatch, tmp_path, mealie):
+    """The server behind its login, in front of the given fake Mealie."""
     transport = httpx.MockTransport(mealie)
     real_client = httpx.Client
     monkeypatch.setattr(
@@ -131,6 +132,12 @@ async def http(monkeypatch, tmp_path):
     stop.set()
     await server
     mcp._oauth.store.close()
+
+
+@pytest.fixture
+async def http(monkeypatch, tmp_path):
+    async with running_server(monkeypatch, tmp_path, FakeMealie()) as client:
+        yield client
 
 
 async def _register(http, **overrides):

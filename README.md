@@ -149,6 +149,14 @@ and password against Mealie.
   to 90 days after the last use.
 - Tools that read files from the server (`upload_recipe_image_file`,
   `upload_recipe_asset_file`, `import_recipe_with_ai`) are not available.
+- In their place, `prepare_recipe_image_upload` puts a photo attached to the chat on
+  a recipe. Chat clients do not pass attachments to tools, so the tool hands out a
+  single-use key, valid for 15 minutes and bound to the recipe and the user. Claude
+  sends the file from its code sandbox to `<MCP_PUBLIC_URL>/upload`, with the key in
+  an `Upload-Key` header that access logs do not record. In Claude's settings, add the
+  server's domain to the domains that code execution may reach. One JPEG, PNG, or
+  WebP of up to 4 MB per key is saved with the user's token. Open keys are kept in
+  memory and end with a restart. The reverse proxy must accept request bodies of 4 MB.
 - The server needs its own origin, because OAuth metadata lives at the domain root.
   Rate-limit `/login`, `/register`, and `/authorize` in the reverse proxy.
 - To end every login, stop the server and delete the `MCP_AUTH_DB` file.
@@ -455,6 +463,7 @@ uv run pytest -q
 | [`src/models/`](src/models/) | Pydantic request and response models |
 | [`src/oauth/`](src/oauth/) | Login for remote clients |
 | [`src/ingredient_linking.py`](src/ingredient_linking.py) | Links ingredients to foods and units by name |
+| [`src/image_upload.py`](src/image_upload.py) | Single-use addresses for photos sent from a chat |
 | [`src/server.py`](src/server.py) | Configuration, lifecycle, and entry point |
 | [`src/prompts.py`](src/prompts.py) | MCP prompts |
 | [`tests/`](tests/) | Offline tests and fixtures |

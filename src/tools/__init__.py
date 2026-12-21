@@ -4,6 +4,7 @@ from .ai_import_tools import register_ai_import_tools
 from .bring_tools import register_bring_tools
 from .categories_tools import register_categories_tools
 from .foods_tools import register_foods_tools
+from .image_upload_tools import register_image_upload_tools
 from .mealplan_tools import register_mealplan_tools
 from .parser_tools import register_parser_tools
 from .recipe_tools import register_recipe_tools
@@ -49,6 +50,7 @@ __all__ = [
     "register_categories_tools",
     "register_tags_tools",
     "register_foods_tools",
+    "register_image_upload_tools",
     "register_units_tools",
     "register_tools_tools",
     "register_shopping_list_tools",

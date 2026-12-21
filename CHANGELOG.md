@@ -39,6 +39,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - `MCP_PUBLIC_URL` turns on an OAuth 2.1 login with Mealie accounts for remote
   clients such as Claude, ChatGPT, and Gemini.
+- Behind the login, `prepare_recipe_image_upload` hands out a single-use key with
+  which Claude sends a photo attached to the chat from its code sandbox to `/upload`.
+  The photo becomes the recipe's image, saved with the user's own token.
 - `send_to_bring` sends ingredients of recipes or of a meal plan range to Bring!
   through mealie-bring-api. The MCP inventory grows from 62 to 63 tools.
 - Tools carry read-only and destructive hints, and the server sends instructions.
