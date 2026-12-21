@@ -38,9 +38,9 @@ _FAILURES = {
 
 _STYLE = """
 :root{color-scheme:light dark;--bg:#f6f3ef;--card:#fff;--text:#2b2622;--muted:#6d645c;
---line:#d9d1c8;--accent:#b4530f;--on-accent:#fff;--error:#b3261e}
+--line:#d9d1c8;--accent:#3F7F6E;--on-accent:#fff;--error:#b3261e}
 @media(prefers-color-scheme:dark){:root{--bg:#1b1816;--card:#262220;--text:#f1ebe5;
---muted:#b3a89e;--line:#4a423c;--accent:#f0964f;--on-accent:#1b1816;--error:#ffb4ab}}
+--muted:#b3a89e;--line:#4a423c;--accent:#7FC4AE;--on-accent:#1b1816;--error:#ffb4ab}}
 *{box-sizing:border-box}
 body{margin:0;min-height:100vh;display:grid;place-items:center;padding:1rem;background:var(--bg);
 color:var(--text);font:1rem/1.5 system-ui,sans-serif}
